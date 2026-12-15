@@ -39,6 +39,12 @@ export async function requestPasswordReset(email: string) {
   await sendPasswordResetEmail(getFirebase().auth, email)
 }
 
+export async function currentIdToken(): Promise<string | null> {
+  const user = getFirebase().auth.currentUser
+  if (!user) return null
+  return user.getIdToken()
+}
+
 export async function changePassword(currentPassword: string, newPassword: string) {
   const user = getFirebase().auth.currentUser
   if (!user?.email) throw new Error('You need to be logged in to change your password.')

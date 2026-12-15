@@ -6,6 +6,7 @@ import { isFirebaseConfigured } from '@/lib/firebase/config'
 import { getFirebase } from '@/lib/firebase/client'
 import * as fbAuth from '@/lib/firebase/auth'
 import * as db from '@/lib/firebase/db'
+import { startSiren, type SirenController } from '@/lib/siren'
 import { DEFAULT_SETTINGS, MAX_CONTACTS, type AppSettings, type EmergencyContact, type UserProfile } from '@/lib/types'
 
 export type { AppSettings, EmergencyContact, UserProfile } from '@/lib/types'
@@ -30,6 +31,7 @@ type AppState = {
   settings: AppSettings
   sosStage: SosStage
   sosStartedAt: number | null
+  alarmPlaying: boolean
   register: (input: RegisterInput) => Promise<{ profileSaved: boolean }>
   login: (email: string, password: string) => Promise<void>
   resetPassword: (email: string) => Promise<void>
@@ -44,6 +46,7 @@ type AppState = {
   cancelSos: () => void
   activateSos: () => void
   endSos: () => void
+  toggleAlarm: () => Promise<void>
 }
 
 const AppContext = createContext<AppState | null>(null)
@@ -62,6 +65,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [dataError, setDataError] = useState<string | null>(null)
   const [localSettings, setLocalSettings] = useState<AppSettings>(DEFAULT_SETTINGS)
   const [sosStage, setSosStage] = useState<SosStage>('idle')
+  const sirenRef = useRef<SirenController | null>(null)
+  const alarmWasOn = useRef(false)
+  const [alarmPlaying, setAlarmPlaying] = useState(false)
+
+  useEffect(() => {
+    const siren = startSiren()
+    sirenRef.current = siren
+    return () => {
+      siren.stop()
+      sirenRef.current = null
+    }
+  }, [])
   const [sosStartedAt, setSosStartedAt] = useState<number | null>(null)
   const sosEventId = useRef<string | null>(null)
   const sosRunId = useRef(0)
@@ -226,12 +241,46 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [uid, settings],
   )
 
-  const requestSos = useCallback(() => setSosStage((s) => (s === 'active' ? s : 'confirming')), [])
-  const cancelSos = useCallback(() => setSosStage((s) => (s === 'confirming' ? 'idle' : s)), [])
+  const requestSos = useCallback(() => {
+    setSosStage((s) => (s === 'active' ? s : 'confirming'))
+    const siren = sirenRef.current
+    if (siren && !alarmWasOn.current) {
+      alarmWasOn.current = true
+      siren
+        .start()
+        .then(() => setAlarmPlaying(true))
+        .catch(() => setAlarmPlaying(false))
+    }
+  }, [])
+  const cancelSos = useCallback(() => {
+    setSosStage((s) => (s === 'confirming' ? 'idle' : s))
+    if (!alarmWasOn.current) return
+    alarmWasOn.current = false
+    sirenRef.current?.stop()
+    setAlarmPlaying(false)
+  }, [])
+
+  const toggleAlarm = useCallback(async () => {
+    const siren = sirenRef.current
+    if (!siren) return
+    if (alarmPlaying) {
+      siren.stop()
+      setAlarmPlaying(false)
+      return
+    }
+    try {
+      await siren.start()
+      alarmWasOn.current = true
+      setAlarmPlaying(true)
+    } catch {
+      setAlarmPlaying(false)
+    }
+  }, [alarmPlaying])
 
   const activateSos = useCallback(() => {
     if (sosEventId.current === 'pending') return
     setSosStage('active')
+    alarmWasOn.current = false
     setSosStartedAt(Date.now())
     sosEventId.current = 'pending'
     const runId = ++sosRunId.current
@@ -254,6 +303,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const endSos = useCallback(() => {
     const id = sosEventId.current
     if (isFirebase && uid && id && id !== 'pending') db.logSosEnd(uid, id, 'resolved').catch(() => {})
+    alarmWasOn.current = false
+    sirenRef.current?.stop()
+    setAlarmPlaying(false)
     resetSos()
   }, [uid, resetSos])
 
@@ -268,6 +320,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       settings,
       sosStage,
       sosStartedAt,
+      alarmPlaying,
       register,
       login,
       resetPassword,
@@ -282,10 +335,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       cancelSos,
       activateSos,
       endSos,
+      toggleAlarm,
     }),
     // user and settings are derived each render from the state below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [authStatus, authUser, profile, previewUser, localSettings, contacts, contactsStatus, dataError, sosStage, sosStartedAt, register, login, resetPassword, changePassword, signOut, updateProfile, addContact, updateContact, deleteContact, updateSettings, requestSos, cancelSos, activateSos, endSos],
+    [authStatus, authUser, profile, previewUser, localSettings, contacts, contactsStatus, dataError, sosStage, sosStartedAt, alarmPlaying, register, login, resetPassword, changePassword, signOut, updateProfile, addContact, updateContact, deleteContact, updateSettings, requestSos, cancelSos, activateSos, endSos, toggleAlarm],
   )
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>
