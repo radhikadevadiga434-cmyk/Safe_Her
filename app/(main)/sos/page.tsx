@@ -1,24 +1,18 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
-import { Volume2, VolumeX } from 'lucide-react'
-import { sirenSupported } from '@/lib/siren'
+import { Copy, LoaderCircle, MapPin, MessageSquare, Phone, Share2, ShieldCheck } from 'lucide-react'
 import { actionButton } from '@/components/safeher/action-button'
 import { ConfirmDialog } from '@/components/safeher/confirm-dialog'
 import { Notice } from '@/components/safeher/notice'
 import { ScreenHeader } from '@/components/safeher/screen-header'
 import { SosHoldButton } from '@/components/safeher/sos-hold-button'
 import { useApp } from '@/lib/app-store'
-import { currentIdToken } from '@/lib/firebase/auth'
 import { formatCoords, mapsLink, smsLink, telLink } from '@/lib/geo'
 import { useLocation, type LocationFix } from '@/lib/location-store'
-import { cn } from '@/lib/utils'
 
 const EMERGENCY_NUMBER = '112'
-
-type AlertOutcome = { contactId: string; status: 'sent' | 'failed'; detail?: string | null }
-type AlertState = 'idle' | 'sending' | 'sent' | 'failed' | 'error'
 
 function buildMessage(name: string, fix: LocationFix | null, includeLocation: boolean) {
   const base = `EMERGENCY: ${name} needs help and triggered SafeHer SOS.`
@@ -28,16 +22,13 @@ function buildMessage(name: string, fix: LocationFix | null, includeLocation: bo
 }
 
 export default function SosScreen() {
-  const { user, contacts, settings, sosStage, alarmPlaying, mode, requestSos, cancelSos, activateSos, endSos, toggleAlarm } = useApp()
+  const { user, contacts, settings, sosStage, requestSos, cancelSos, activateSos, endSos } = useApp()
   const { error, requestOnce } = useLocation()
   const [sosFix, setSosFix] = useState<LocationFix | null>(null)
   const [sosLocationStatus, setSosLocationStatus] = useState<'idle' | 'requesting' | 'success' | 'error' | 'disabled'>('idle')
   const [secondsLeft, setSecondsLeft] = useState<number>(settings.sosCountdownSeconds)
   const [copied, setCopied] = useState(false)
   const [pendingCall, setPendingCall] = useState<{ label: string; phone: string } | null>(null)
-  const [alertState, setAlertState] = useState<AlertState>('idle')
-  const [alertResults, setAlertResults] = useState<AlertOutcome[]>([])
-  const [alertError, setAlertError] = useState<string | null>(null)
 
   useEffect(() => {
     if (sosStage !== 'confirming') return
@@ -80,42 +71,6 @@ export default function SosScreen() {
   const locating =
     settings.includeLocationInSos &&
     (sosLocationStatus === 'idle' || sosLocationStatus === 'disabled' || sosLocationStatus === 'requesting')
-
-  const sendAlert = useCallback(async () => {
-    setAlertState('sending')
-    setAlertError(null)
-    try {
-      const token = await currentIdToken()
-      if (!token) throw new Error('You are signed out. Log in again so SafeHer can alert your contacts.')
-      const res = await fetch('/api/sos-alert', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ message, mapUrl: sosFix ? mapsLink(sosFix) : null }),
-      })
-      const body = (await res.json().catch(() => null)) as { results?: AlertOutcome[]; status?: string; error?: string } | null
-      if (res.status === 401) throw new Error('Your session expired. Log in again to send emergency alerts.')
-      if (!res.ok || !body?.results) throw new Error(body?.error ?? 'The alert service could not be reached. Try the SMS button below.')
-      setAlertResults(body.results)
-      setAlertState(body.status === 'sent' ? 'sent' : 'failed')
-    } catch (err) {
-      setAlertState('error')
-      setAlertError(err instanceof Error ? err.message : 'The alert could not be sent. Try the SMS button below.')
-    }
-  }, [message, sosFix])
-
-  // One automatic alert per activation, sent once the location attempt has settled
-  // (success, failure, or turned off) so the message always reflects reality.
-  useEffect(() => {
-    if (sosStage !== 'active') {
-      setAlertState('idle')
-      setAlertResults([])
-      setAlertError(null)
-      return
-    }
-    if (mode !== 'firebase' || contacts.length === 0) return
-    const settled = !settings.includeLocationInSos || sosLocationStatus === 'success' || sosLocationStatus === 'error'
-    if (settled && alertState === 'idle') void sendAlert()
-  }, [sosStage, mode, contacts.length, settings.includeLocationInSos, sosLocationStatus, alertState, sendAlert])
 
   function call(label: string, phone: string) {
     if (settings.confirmBeforeCalling) setPendingCall({ label, phone })
@@ -162,48 +117,14 @@ export default function SosScreen() {
     return (
       <div>
         <ScreenHeader title="SOS active" subtitle="Use the actions below to get help" />
-        {alertState === 'sending' ? (
-          <Notice variant="info" title="Alerting your trusted contacts…" live>
-            SafeHer is sending the emergency message now. The SMS button below is a backup you can use yourself.
-          </Notice>
-        ) : alertState === 'sent' ? (
-          <Notice variant="success" title="Emergency alert sent" live>
-            Your trusted contacts received the alert with your location. Keep using the actions below to get help.
-          </Notice>
-        ) : alertState === 'failed' || alertState === 'error' ? (
-          <Notice variant="warning" title="Automatic alert did not go out" live>
-            {alertError ??
-              (alertResults.some((r) => r.status === 'failed')
-                ? 'Some contacts could not be reached by the message service.'
-                : 'The message service did not accept the alert.')}
-            {' Use the SMS button below and call emergency services.'}
-            <button type="button" onClick={() => void sendAlert()} className={actionButton('secondary', { size: 'sm', className: 'mt-3' })}>
-              Try sending the alert again
-            </button>
-          </Notice>
-        ) : (
-          <Notice variant="info" title="Nothing has been sent automatically">
-            Messages open in your SMS app and calls open in your dialer. You must press Send or Call yourself. This web version cannot send messages or make calls for you.
-          </Notice>
-        )}
+        <Notice variant="info" title="Nothing has been sent automatically">
+          Messages open in your SMS app and calls open in your dialer. You must press Send or Call yourself. This web version cannot send messages or make calls for you.
+        </Notice>
 
         <button type="button" onClick={() => call('Emergency services', EMERGENCY_NUMBER)} className={actionButton('sos', { className: 'mt-4 h-16 text-lg' })}>
           <Phone aria-hidden="true" />
           Call emergency services ({EMERGENCY_NUMBER})
         </button>
-
-        <button
-          type="button"
-          onClick={() => void toggleAlarm()}
-          aria-pressed={alarmPlaying}
-          className={actionButton(alarmPlaying ? 'secondary' : 'primary', { className: 'mt-3 h-14 text-lg' })}
-        >
-          {alarmPlaying ? <VolumeX aria-hidden="true" /> : <Volume2 aria-hidden="true" />}
-          {alarmPlaying ? 'Stop alarm' : 'Sound the alarm'}
-        </button>
-        {!sirenSupported() ? (
-          <p className="mt-2 text-center text-sm text-muted-foreground">This device cannot play audio.</p>
-        ) : null}
 
         <section aria-labelledby="loc-heading" className="mt-4 rounded-2xl border border-border bg-card p-4">
           <h2 id="loc-heading" className="flex items-center gap-2 font-bold">
@@ -261,22 +182,14 @@ export default function SosScreen() {
                 Open SMS to {contacts.length} contact{contacts.length > 1 ? 's' : ''}
               </button>
               <ul className="mt-3 flex flex-col gap-2">
-                {contacts.map((c) => {
-                  const outcome = alertResults.find((r) => r.contactId === c.id)
-                  return (
-                    <li key={c.id} className="flex items-center gap-2">
-                      <button type="button" onClick={() => call(c.name, c.phone)} className={actionButton('secondary', { size: 'sm', className: 'justify-start' })}>
-                        <Phone className="size-4" aria-hidden="true" />
-                        Call {c.name}
-                      </button>
-                      {outcome ? (
-                        <span className={cn('text-xs font-bold', outcome.status === 'sent' ? 'text-success' : 'text-destructive')}>
-                          {outcome.status === 'sent' ? 'Alert sent' : 'Alert failed'}
-                        </span>
-                      ) : null}
-                    </li>
-                  )
-                })}
+                {contacts.map((c) => (
+                  <li key={c.id}>
+                    <button type="button" onClick={() => call(c.name, c.phone)} className={actionButton('secondary', { size: 'sm', className: 'justify-start' })}>
+                      <Phone className="size-4" aria-hidden="true" />
+                      Call {c.name}
+                    </button>
+                  </li>
+                ))}
               </ul>
             </>
           )}
