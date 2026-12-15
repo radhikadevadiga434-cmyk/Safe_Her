@@ -20,6 +20,9 @@ export function startSiren(): SirenController {
   let lfo: OscillatorNode | null = null
   let gainNode: GainNode | null = null
   let state: SirenState = 'stopped'
+  // Guards against stop() landing while an async start() is mid-flight: the
+  // start checks the token after every await and stands down if it went stale.
+  let runToken = 0
 
   const teardown = () => {
     try {
@@ -36,6 +39,7 @@ export function startSiren(): SirenController {
   }
 
   const stop = () => {
+    runToken += 1
     if (state === 'stopped') return
     state = 'stopped'
     teardown()
@@ -45,9 +49,15 @@ export function startSiren(): SirenController {
     if (state === 'running') return
     if (!sirenSupported()) throw new Error('Audio output is not available on this device.')
     teardown()
+    const token = ++runToken
     try {
       ctx = new AudioContext()
       await ctx.resume()
+      if (token !== runToken) {
+        teardown()
+        state = 'stopped'
+        throw new Error('Audio start was cancelled.')
+      }
       if (ctx.state !== 'running') throw new Error('Audio output was blocked by the device.')
 
       gainNode = ctx.createGain()
@@ -70,8 +80,18 @@ export function startSiren(): SirenController {
 
       osc.start()
       lfo.start()
+      if (token !== runToken) {
+        teardown()
+        state = 'stopped'
+        throw new Error('Audio start was cancelled.')
+      }
       state = 'running'
     } catch (err) {
+      if (token !== runToken) {
+        state = 'stopped'
+        teardown()
+        throw new Error('Audio start was cancelled.')
+      }
       state = 'error'
       teardown()
       throw err
