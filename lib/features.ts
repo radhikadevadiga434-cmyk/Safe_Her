@@ -46,6 +46,18 @@ export const FEATURES: Feature[] = [
     needs: 'Location permission and an internet connection; station details depend on OpenStreetMap coverage.',
   },
   {
+    name: 'SOS alarm sound',
+    status: 'works',
+    now: 'A continuous siren starts with SOS and can be stopped with one tap. If the device blocks audio, SafeHer says so instead of claiming the alarm is on.',
+    needs: 'Device volume turned up. On the website, audio can only start after you press the SOS control.',
+  },
+  {
+    name: 'Automatic emergency SMS alerts',
+    status: 'backend',
+    now: 'When SOS activates, SafeHer’s server sends your emergency message and map link to your saved contacts and shows exactly which messages were sent and which failed, with a retry button.',
+    needs: 'Twilio or Vonage credentials on the server (TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM_NUMBER). Without them the alert reports failure honestly and the manual SMS button remains as a backup.',
+  },
+  {
     name: 'Calling contacts & emergency numbers',
     status: 'limited',
     now: 'Opens a compatible phone dialer with the selected number. You review and place the call yourself.',
@@ -66,8 +78,8 @@ export const FEATURES: Feature[] = [
   {
     name: 'Continuous live location sharing',
     status: 'limited',
-    now: 'The location screen can refresh your position while it remains open. It does not stream location to contacts or other SafeHer accounts.',
-    needs: 'Secure server storage and explicit, owner-authorized recipient access are not implemented.',
+    now: 'In the Android app, sharing runs in a background service and updates your stored position automatically. On the web, sharing updates your stored position while the location screen is open.',
+    needs: 'A real Android device to verify the background service, screen-off behaviour and battery use. Recipient viewing screens are not built yet.',
   },
   {
     name: 'Push notifications',

@@ -30,6 +30,25 @@ service cloud.firestore {
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'endedAt']);
         allow delete: if false;
       }
+
+      match /sosAlerts/{alertId} {
+        allow read: if isOwner(uid);
+        // Alerts are created by the server (admin SDK bypasses rules); clients never write.
+        allow create, update, delete: if false;
+      }
+    }
+
+    // Live position of the sharing user. Written by the user's own native service
+    // or web session; readable only by the same user.
+    match /liveLocations/{uid} {
+      allow read, delete: if isOwner(uid);
+      allow create, update: if isOwner(uid)
+        && request.resource.data.keys().hasOnly(['uid', 'status', 'lat', 'lng', 'accuracy', 'updatedAt'])
+        && request.resource.data.uid == uid
+        && request.resource.data.status in ['sharing', 'paused', 'stopped']
+        && (!('lat' in request.resource.data) || (request.resource.data.lat is number && request.resource.data.lat >= -90 && request.resource.data.lat <= 90))
+        && (!('lng' in request.resource.data) || (request.resource.data.lng is number && request.resource.data.lng >= -180 && request.resource.data.lng <= 180))
+        && (!('accuracy' in request.resource.data) || (request.resource.data.accuracy is number && request.resource.data.accuracy >= 0));
     }
 
     match /{document=**} {

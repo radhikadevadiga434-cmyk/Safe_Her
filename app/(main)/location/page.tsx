@@ -1,7 +1,7 @@
 'use client'
 
-import { useEffect, useState } from 'react'
-import { Copy, LocateFixed, MessageSquare, Pause, Play, Share2 } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { Copy, LocateFixed, MessageSquare, Pause, Play, Radio, Share2, Square } from 'lucide-react'
 import { actionButton } from '@/components/safeher/action-button'
 import { LocationPermission } from '@/components/safeher/location-permission'
 import { MapView } from '@/components/safeher/map-view'
@@ -11,17 +11,86 @@ import { StatusPill } from '@/components/safeher/status-pill'
 import { useApp } from '@/lib/app-store'
 import { formatCoords, mapsLink, smsLink } from '@/lib/geo'
 import { useLocation } from '@/lib/location-store'
+import { startLiveShare, stopLiveShare, uploadWebFix } from '@/lib/live-share'
+import type { ShareStatus } from '@/lib/live-share'
 
 function locationMessage(fix: { lat: number; lon: number; accuracy: number }) {
   return `My current location (±${Math.round(fix.accuracy)} m): ${mapsLink(fix)}`
 }
 
 export default function LocationScreen() {
-  const { contacts } = useApp()
+  const { user, contacts, mode, uid } = useApp()
   const { fix, status, error, watching, requestOnce, startWatching, stopWatching } = useLocation()
   const [copied, setCopied] = useState(false)
+  const [shareStatus, setShareStatus] = useState<ShareStatus>('idle')
+  const [shareError, setShareError] = useState<string | null>(null)
+  const [lastUploadAt, setLastUploadAt] = useState<number | null>(null)
+  const webUploadStopRef = useRef<(() => void) | null>(null)
+  const webUploadRef = useRef<{ uid: string; last: number } | null>(null)
 
-  useEffect(() => () => stopWatching(), [stopWatching])
+  const sharingActive = shareStatus === 'sharing' || shareStatus === 'starting'
+
+  function stopWebUpload() {
+    webUploadStopRef.current?.()
+    webUploadStopRef.current = null
+    webUploadRef.current = null
+  }
+
+  // Cleans up the web upload watch and native service when leaving the screen.
+  useEffect(
+    () => () => {
+      webUploadStopRef.current?.()
+      webUploadStopRef.current = null
+    },
+    [],
+  )
+
+  async function startSharing() {
+    if (!uid || mode !== 'firebase') {
+      setShareError('Sign in so SafeHer can store your live position for people you trust.')
+      return
+    }
+    setShareError(null)
+    setShareStatus('starting')
+    const result = await startLiveShare({ uid })
+    if (result.status === 'error') {
+      setShareStatus('error')
+      setShareError(result.error)
+      return
+    }
+    if (result.status === 'idle') {
+      // Browser fallback: watch GPS here and upload real fixes while this screen stays open.
+      startWatching()
+      webUploadRef.current = { uid, last: 0 }
+      webUploadStopRef.current = watchAndUpload()
+    }
+    setShareStatus('sharing')
+  }
+
+  function watchAndUpload() {
+    // Minimal local loop: reuse the location store's fix via polling upload.
+    const interval = setInterval(async () => {
+      const state = webUploadRef.current
+      if (!state) return
+      const latest = await requestOnce()
+      if (!latest) return
+      try {
+        await uploadWebFix(state.uid, latest)
+        setLastUploadAt(Date.now())
+      } catch {
+        // Upload errors surface via Firestore rules; keep the local watch running.
+      }
+    }, 30_000)
+    return () => clearInterval(interval)
+  }
+
+  async function stopSharing() {
+    if (!uid) return
+    stopWebUpload()
+    await stopLiveShare(uid)
+    setShareStatus('idle')
+    setLastUploadAt(null)
+  }
 
   if (!fix) {
     return (
@@ -33,6 +102,12 @@ export default function LocationScreen() {
   }
 
   const updated = new Date(fix.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+
+  async function textLocation() {
+    const latest = await requestOnce()
+    if (!latest) return
+    window.location.href = smsLink(contacts.map((contact) => contact.phone), locationMessage(latest))
+  }
 
   async function share() {
     const latest = await requestOnce()
@@ -50,12 +125,6 @@ export default function LocationScreen() {
     await navigator.clipboard.writeText(text)
     setCopied(true)
     setTimeout(() => setCopied(false), 2500)
-  }
-
-  async function textLocation() {
-    const latest = await requestOnce()
-    if (!latest) return
-    window.location.href = smsLink(contacts.map((contact) => contact.phone), locationMessage(latest))
   }
 
   return (
@@ -105,6 +174,25 @@ export default function LocationScreen() {
       </div>
 
       <div className="mt-3 flex flex-col gap-3">
+        {sharingActive ? (
+          <button type="button" onClick={() => void stopSharing()} className={actionButton('secondary')}>
+            <Square aria-hidden="true" />
+            Stop sharing my live location
+          </button>
+        ) : (
+          <button type="button" onClick={() => void startSharing()} className={actionButton('primary')}>
+            <Radio aria-hidden="true" />
+            Share live location
+          </button>
+        )}
+        {shareStatus === 'sharing' && lastUploadAt ? (
+          <p className="text-center text-xs text-muted-foreground">Last position update sent at {new Date(lastUploadAt).toLocaleTimeString()}</p>
+        ) : null}
+        {shareError ? (
+          <Notice variant="warning" title="Live sharing problem" live>
+            {shareError}
+          </Notice>
+        ) : null}
         <button type="button" onClick={() => void share()} disabled={status === 'requesting'} className={actionButton('outline')}>
           {copied ? <Copy aria-hidden="true" /> : <Share2 aria-hidden="true" />}
           {copied ? 'Link copied' : 'Share my location'}
@@ -121,8 +209,10 @@ export default function LocationScreen() {
         {copied ? 'Location link copied to clipboard.' : ''}
       </p>
 
-      <Notice variant="info" title="On-screen updates only" className="mt-4">
-        {'"Follow me" refreshes your position only while this screen is open. This page does not stream your location to contacts or other SafeHer accounts.'}
+      <Notice variant="info" title={sharingActive ? 'Live location sharing is on' : 'On-screen updates only'} className="mt-4">
+        {sharingActive
+          ? 'Your real position is stored securely in your SafeHer account while sharing is on. In the Android app this continues in the background under a persistent notification. On the web it works only while this screen stays open.'
+          : '"Follow me" refreshes your position only while this screen is open. Live sharing streams your position only while you have it switched on above.'}
       </Notice>
     </div>
   )

@@ -163,8 +163,8 @@ export default function SettingsScreen() {
             </button>
           ) : null}
         </div>
-        <Notice variant="backend" title="No notifications are sent yet" className="mt-2">
-          Alert delivery is not connected yet.
+        <Notice variant="backend" title="Automatic SMS needs provider setup" className="mt-2">
+          SOS alerts are sent through a text message service. The server must have Twilio or Vonage credentials configured before automatic delivery works.
         </Notice>
       </SectionCard>
 
